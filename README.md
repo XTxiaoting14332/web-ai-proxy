@@ -161,6 +161,16 @@ print(message.content[0].text)
 - `GET /v1/models` 以及 `GET /anthropic/v1/models`：获取支持的模型列表（方便在 Open WebUI 或 LobeChat 等 UI 中直接选择模型）。
 - `GET /api/models`：获取内部所有支持的模型，以及当前浏览器插件是否已成功连上它们的状态信息。
 
+## 接入 Opencode
+该项目目前已支持接入 `Opencode`, 只需在供应商中将 `BaseURL` 配置为 `http://ip:port/v1` 即可。
+
+**实测成功率较高的模型：**
+- `glm`
+
+**已知的问题：**
+- opencode前几次的对话可能会报错或者回复标题，需要重试几次。
+- glm在回复后顶部会出现一个“思考过程”的字样。
+
 ## 🐳Docker 部署
 
 > **硬件推荐**：由于内部集成了 Chromium 浏览器和完整桌面环境，容器运行的常态内存占用约为 500MB。推荐宿主机服务器配置为 **RAM ≥ 1GB**，以防止系统触发 OOM。
