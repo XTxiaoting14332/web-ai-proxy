@@ -7,6 +7,7 @@ import 'dart:js_interop_unsafe';
 
 web.WebSocket? ws;
 final Random _random = Random();
+String _currentReqId = '';
 
 void main() {
   initWebSocket();
@@ -55,6 +56,7 @@ void initWebSocket() {
             if (data['action'] == 'prompt') {
               prompt = data['text'];
               sseMode = data['sse'] == true;
+              _currentReqId = data['req_id']?.toString() ?? '';
             }
           } catch (_) {}
 
@@ -82,6 +84,7 @@ void initWebSocket() {
                 final data = jsonDecode(ans);
                 data['url'] = web.window.location.href;
                 data['action'] = 'success';
+                data['req_id'] = _currentReqId;
                 ws?.send(jsonEncode(data).toJS);
               } catch (_) {
                 ws?.send(
@@ -89,6 +92,7 @@ void initWebSocket() {
                     "action": "success",
                     "url": web.window.location.href,
                     "response": ans,
+                    "req_id": _currentReqId,
                   }).toJS,
                 );
               }
@@ -161,13 +165,24 @@ Future<String?> reqAI(String prompt) async {
     await _humanDelay(300, 800);
     inputArea.focus();
 
-    await _humanDelay(400, 1200);
-    inputArea.value = prompt;
+    // Instant clipboard write & execCommand paste in Content Script (0ms)
+    try {
+      await web.window.navigator.clipboard.writeText(prompt).toDart;
+    } catch (_) {}
 
-    final eventInit = web.EventInit()
-      ..bubbles = true
-      ..cancelable = true;
+    bool pasted = web.document.execCommand('insertText', false, prompt);
+    if (!pasted) {
+      try {
+        web.document.execCommand('paste');
+      } catch (_) {}
+      inputArea.value = prompt;
+    }
+
+    final eventInit = web.EventInit()..bubbles = true..cancelable = true;
     inputArea.dispatchEvent(web.Event('input', eventInit));
+    inputArea.dispatchEvent(web.Event('change', eventInit));
+
+    await Future.delayed(const Duration(milliseconds: 150));
     print("Input event finished.");
     await _humanDelay(600, 1500);
 
@@ -188,9 +203,41 @@ Future<String?> reqAI(String prompt) async {
     final initialCount = initialAssistants.length;
 
     final sendButton = sendButtonElement as web.HTMLElement;
+    
+    // Dispatch Enter keydown on inputArea as a fallback
+    try {
+      final kbEvent = web.KeyboardEvent('keydown', web.KeyboardEventInit(
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      ));
+      inputArea.dispatchEvent(kbEvent);
+    } catch (_) {}
+    
     sendButton.click();
+    ws?.send(jsonEncode({"action": "input_ack", "req_id": _currentReqId}).toJS);
     print("Send button clicked. Waiting for response...");
 
+    for (int retry = 0; retry < 3; retry++) {
+      await Future.delayed(Duration(milliseconds: 1000));
+      if (inputArea.value.trim().isNotEmpty) {
+        print("Text still in input area, retrying send...");
+        final eventInit = web.EventInit()..bubbles = true..cancelable = true;
+        inputArea.dispatchEvent(web.Event('input', eventInit));
+        final newBtn = web.document.querySelector('.send-btn') ?? web.document.querySelector('send-message-button');
+        if (newBtn != null) {
+          (newBtn as web.HTMLElement).click();
+        } else {
+          try {
+            final kbEvent = web.KeyboardEvent('keydown', web.KeyboardEventInit(key: 'Enter', code: 'Enter', bubbles: true, cancelable: true));
+            inputArea.dispatchEvent(kbEvent);
+          } catch (_) {}
+        }
+      } else {
+        break;
+      }
+    }
     await Future.delayed(Duration(seconds: 1));
     print("Monitoring generation status...");
     String lastBodyText = "";
@@ -213,7 +260,7 @@ Future<String?> reqAI(String prompt) async {
           }
         }
         if (!closed) {
-          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭"}).toJS);
+          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭", "req_id": _currentReqId}).toJS);
           throw Exception("Popup blocked");
         }
       }
@@ -328,7 +375,7 @@ Future<String?> reqAI(String prompt) async {
     };
 
     return jsonEncode(responseMap);
-  } catch (e, stackTrace) {
+  } catch (e) {
     _clearInputBox('#chat-input');
     print("Error inside reqAI: $e");
     return jsonEncode({"error": e.toString()});
@@ -340,7 +387,7 @@ Future<void> reqAIStream(String prompt) async {
     final inputElement = web.document.querySelector('#chat-input');
     if (inputElement == null) {
       _clearInputBox('#chat-input');
-      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Input element not found"}).toJS);
+      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Input element not found", "req_id": _currentReqId}).toJS);
       return;
     }
 
@@ -348,13 +395,25 @@ Future<void> reqAIStream(String prompt) async {
     await _humanDelay(300, 800);
     inputArea.focus();
 
-    await _humanDelay(400, 1200);
-    inputArea.value = prompt;
+    // Instant clipboard write & execCommand paste in Content Script (0ms)
+    try {
+      await web.window.navigator.clipboard.writeText(prompt).toDart;
+    } catch (_) {}
 
-    final eventInit = web.EventInit()
-      ..bubbles = true
-      ..cancelable = true;
+    bool pasted = web.document.execCommand('insertText', false, prompt);
+    if (!pasted) {
+      try {
+        web.document.execCommand('paste');
+      } catch (_) {}
+      inputArea.value = prompt;
+    }
+
+    final eventInit = web.EventInit()..bubbles = true..cancelable = true;
     inputArea.dispatchEvent(web.Event('input', eventInit));
+    inputArea.dispatchEvent(web.Event('change', eventInit));
+
+    await Future.delayed(const Duration(milliseconds: 150));
+    print("Input event finished.");
     await _humanDelay(600, 1500);
 
     final sendButtonElement =
@@ -365,7 +424,7 @@ Future<void> reqAIStream(String prompt) async {
 
     if (sendButtonElement == null) {
       _clearInputBox('#chat-input');
-      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Send button element not found"}).toJS);
+      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Send button element not found", "req_id": _currentReqId}).toJS);
       return;
     }
 
@@ -373,8 +432,38 @@ Future<void> reqAIStream(String prompt) async {
     final initialCount = initialAssistants.length;
 
     final sendButton = sendButtonElement as web.HTMLElement;
+    
+    try {
+      final kbEvent = web.KeyboardEvent('keydown', web.KeyboardEventInit(
+        key: 'Enter',
+        code: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      ));
+      inputArea.dispatchEvent(kbEvent);
+    } catch (_) {}
+    
     sendButton.click();
 
+    for (int retry = 0; retry < 3; retry++) {
+      await Future.delayed(Duration(milliseconds: 1000));
+      if (inputArea.value.trim().isNotEmpty) {
+        print("Text still in input area, retrying send...");
+        final eventInit = web.EventInit()..bubbles = true..cancelable = true;
+        inputArea.dispatchEvent(web.Event('input', eventInit));
+        final newBtn = web.document.querySelector('.send-btn') ?? web.document.querySelector('send-message-button');
+        if (newBtn != null) {
+          (newBtn as web.HTMLElement).click();
+        } else {
+          try {
+            final kbEvent = web.KeyboardEvent('keydown', web.KeyboardEventInit(key: 'Enter', code: 'Enter', bubbles: true, cancelable: true));
+            inputArea.dispatchEvent(kbEvent);
+          } catch (_) {}
+        }
+      } else {
+        break;
+      }
+    }
     await Future.delayed(Duration(seconds: 1));
 
     String lastSentText = "";
@@ -397,7 +486,7 @@ Future<void> reqAIStream(String prompt) async {
           }
         }
         if (!closed) {
-          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭"}).toJS);
+          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭", "req_id": _currentReqId}).toJS);
           throw Exception("Popup blocked");
         }
       }
@@ -433,15 +522,29 @@ Future<void> reqAIStream(String prompt) async {
               continue;
             }
 
-            final text = child.innerText.trim();
+            // For <pre> elements (code blocks), use textContent to get the raw
+            // unrendered text. This is critical for tool calls: if the model wraps
+            // the <tool_call> in a ```xml code block, the Markdown renderer would
+            // otherwise corrupt backslash-escaped quotes (\" -> "), breaking JSON.
+            // textContent returns the raw source text, preserving all escapes.
+            final String text;
+            final tagName = child.tagName.toLowerCase();
+            if (tagName == 'pre') {
+              text = child.textContent?.trim() ?? '';
+            } else {
+              final codeEl = child.querySelector('pre');
+              if (codeEl != null) {
+                text = (codeEl as web.HTMLElement).textContent?.trim() ?? '';
+              } else {
+                text = child.innerText.trim();
+              }
+            }
+
             if (text.isNotEmpty) {
               textParts.add(text);
             }
           }
           currentText = textParts.join('\n\n');
-          if (currentText.isEmpty) {
-            currentText = markdownProse.innerText.trim();
-          }
         }
       }
 
@@ -454,7 +557,7 @@ Future<void> reqAIStream(String prompt) async {
             delta = currentText;
           }
           if (delta.isNotEmpty) {
-            ws?.send(jsonEncode({"action": "chunk", "delta": delta}).toJS);
+            ws?.send(jsonEncode({"action": "chunk", "delta": delta, "req_id": _currentReqId}).toJS);
           }
           lastSentText = currentText;
           stableCount = 0;
@@ -484,6 +587,7 @@ Future<void> reqAIStream(String prompt) async {
       "action": "done",
       "url": web.window.location.href,
       "response": doneResponse,
+      "req_id": _currentReqId,
     }).toJS);
 
   } catch (e) {
@@ -492,6 +596,8 @@ Future<void> reqAIStream(String prompt) async {
       "action": "done",
       "url": web.window.location.href,
       "response": "Error: $e",
+      "req_id": _currentReqId,
     }).toJS);
   }
 }
+

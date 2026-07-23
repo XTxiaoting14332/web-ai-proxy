@@ -7,6 +7,7 @@ import 'dart:js_interop_unsafe';
 
 web.WebSocket? ws;
 final Random _random = Random();
+String _currentReqId = '';
 
 void main() {
   print("AI Proxy Plugin Loaded (Qwen).");
@@ -54,6 +55,7 @@ void initWebSocket() {
             if (data['action'] == 'prompt') {
               prompt = data['text'];
               sseMode = data['sse'] == true;
+              _currentReqId = data['req_id']?.toString() ?? '';
             }
           } catch (_) {}
 
@@ -81,12 +83,14 @@ void initWebSocket() {
                 final data = jsonDecode(ans);
                 data['url'] = web.window.location.href;
                 data['action'] = 'success';
+                data['req_id'] = _currentReqId;
                 ws?.send(jsonEncode(data).toJS);
               } catch (_) {
                 ws?.send(jsonEncode({
                   "action": "success",
                   "url": web.window.location.href,
                   "response": ans,
+                  "req_id": _currentReqId,
                 }).toJS);
               }
             });
@@ -163,16 +167,24 @@ Future<String?> reqAI(String prompt) async {
     await _humanDelay(300, 800);
     inputArea.focus();
 
-    await _humanDelay(200, 500);
-    inputArea.value = prompt;
+    // Instant clipboard write & execCommand paste in Content Script (0ms)
+    try {
+      await web.window.navigator.clipboard.writeText(prompt).toDart;
+    } catch (_) {}
 
-    final eventInit = web.EventInit()
-      ..bubbles = true
-      ..cancelable = true;
+    bool pasted = web.document.execCommand('insertText', false, prompt);
+    if (!pasted) {
+      try {
+        web.document.execCommand('paste');
+      } catch (_) {}
+      inputArea.value = prompt;
+    }
+
+    final eventInit = web.EventInit()..bubbles = true..cancelable = true;
     inputArea.dispatchEvent(web.Event('input', eventInit));
-    print("Input event dispatched.");
+    inputArea.dispatchEvent(web.Event('change', eventInit));
 
-    await _humanDelay(400, 900);
+    await Future.delayed(const Duration(milliseconds: 150));
 
     // Wait for send button to become enabled
     web.HTMLElement? sendButton;
@@ -197,6 +209,7 @@ Future<String?> reqAI(String prompt) async {
     final initialCount = web.document.querySelectorAll('.qwen-markdown').length;
 
     sendButton.click();
+    ws?.send(jsonEncode({"action": "input_ack", "req_id": _currentReqId}).toJS);
     print("Send button clicked. Waiting for response...");
     await Future.delayed(Duration(seconds: 1));
 
@@ -221,7 +234,7 @@ Future<String?> reqAI(String prompt) async {
           }
         }
         if (!closed) {
-          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭"}).toJS);
+          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭", "req_id": _currentReqId}).toJS);
           throw Exception("Popup blocked");
         }
       }
@@ -272,7 +285,7 @@ Future<void> reqAIStream(String prompt) async {
     }
     if (inputElement == null) {
       _clearInputBox('.message-input-textarea');
-      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Input element not found"}).toJS);
+      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Input element not found", "req_id": _currentReqId}).toJS);
       return;
     }
 
@@ -280,15 +293,24 @@ Future<void> reqAIStream(String prompt) async {
     await _humanDelay(300, 800);
     inputArea.focus();
 
-    await _humanDelay(200, 500);
-    inputArea.value = prompt;
+    // Instant clipboard write & execCommand paste in Content Script (0ms)
+    try {
+      await web.window.navigator.clipboard.writeText(prompt).toDart;
+    } catch (_) {}
 
-    final eventInit = web.EventInit()
-      ..bubbles = true
-      ..cancelable = true;
+    bool pasted = web.document.execCommand('insertText', false, prompt);
+    if (!pasted) {
+      try {
+        web.document.execCommand('paste');
+      } catch (_) {}
+      inputArea.value = prompt;
+    }
+
+    final eventInit = web.EventInit()..bubbles = true..cancelable = true;
     inputArea.dispatchEvent(web.Event('input', eventInit));
+    inputArea.dispatchEvent(web.Event('change', eventInit));
 
-    await _humanDelay(400, 900);
+    await Future.delayed(const Duration(milliseconds: 150));
 
     web.HTMLElement? sendButton;
     for (int i = 0; i < 20; i++) {
@@ -305,7 +327,7 @@ Future<void> reqAIStream(String prompt) async {
 
     if (sendButton == null) {
       _clearInputBox('.message-input-textarea');
-      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Send button did not become enabled"}).toJS);
+      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Send button did not become enabled", "req_id": _currentReqId}).toJS);
       return;
     }
 
@@ -334,7 +356,7 @@ Future<void> reqAIStream(String prompt) async {
           }
         }
         if (!closed) {
-          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭"}).toJS);
+          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭", "req_id": _currentReqId}).toJS);
           throw Exception("Popup blocked");
         }
       }
@@ -354,7 +376,7 @@ Future<void> reqAIStream(String prompt) async {
             delta = currentText;
           }
           if (delta.isNotEmpty) {
-            ws?.send(jsonEncode({"action": "chunk", "delta": delta}).toJS);
+            ws?.send(jsonEncode({"action": "chunk", "delta": delta, "req_id": _currentReqId}).toJS);
           }
           lastSentText = currentText;
           stableCount = 0;
@@ -370,6 +392,7 @@ Future<void> reqAIStream(String prompt) async {
       "action": "done",
       "url": web.window.location.href,
       "response": lastSentText,
+      "req_id": _currentReqId,
     }).toJS);
 
   } catch (e) {
@@ -378,6 +401,9 @@ Future<void> reqAIStream(String prompt) async {
       "action": "done",
       "url": web.window.location.href,
       "response": "Error: $e",
+      "req_id": _currentReqId,
     }).toJS);
   }
 }
+
+

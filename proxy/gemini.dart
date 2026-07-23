@@ -7,6 +7,7 @@ import 'dart:js_interop_unsafe';
 
 web.WebSocket? ws;
 final Random _random = Random();
+String _currentReqId = '';
 
 void main() {
   print("AI Proxy Plugin Loaded.");
@@ -54,6 +55,7 @@ void initWebSocket() {
             if (data['action'] == 'prompt') {
                prompt = data['text'];
                sseMode = data['sse'] == true;
+              _currentReqId = data['req_id']?.toString() ?? '';
             }
           } catch (_) {}
 
@@ -82,9 +84,10 @@ void initWebSocket() {
                  final data = jsonDecode(ans);
                  data['url'] = web.window.location.href;
                  data['action'] = 'success';
+                 data['req_id'] = _currentReqId;
                  ws?.send(jsonEncode(data).toJS);
               } catch (_) {
-                 ws?.send(jsonEncode({"action": "success", "url": web.window.location.href, "response": ans}).toJS);
+                 ws?.send(jsonEncode({"action": "success", "url": web.window.location.href, "response": ans, "req_id": _currentReqId}).toJS);
               }
             });
           }
@@ -154,15 +157,31 @@ Future<String?> reqAI(String prompt) async {
 
     final inputArea = inputElement as web.HTMLElement;
     await _humanDelay(300, 800);
-    inputArea.focus();
+    // Instant clipboard write & execCommand paste in Content Script (0ms)
+    try {
+      await web.window.navigator.clipboard.writeText(prompt).toDart;
+    } catch (_) {}
 
-    print("Requesting Background Script to type and hit Enter...");
+    bool pasted = web.document.execCommand('insertText', false, prompt);
+    if (!pasted) {
+      try {
+        web.document.execCommand('paste');
+      } catch (_) {}
+    }
+
+    final eventInit = web.EventInit()..bubbles = true..cancelable = true;
+    inputArea.dispatchEvent(web.Event('input', eventInit));
+    inputArea.dispatchEvent(web.Event('change', eventInit));
+
+    await Future.delayed(const Duration(milliseconds: 150));
+
+    print("Requesting Background Script to hit Enter...");
     
     final completer = Completer<bool>();
 
     final requestPayload = JSObject()
       ..setProperty('action'.toJS, 'simulateInputAndClick'.toJS)
-      ..setProperty('text'.toJS, prompt.toJS)
+      ..setProperty('text'.toJS, (pasted ? '' : prompt).toJS)
       ..setProperty('buttonCoords'.toJS, JSObject()
         ..setProperty('x'.toJS, 0.toJS)
         ..setProperty('y'.toJS, 0.toJS));
@@ -177,7 +196,8 @@ Future<String?> reqAI(String prompt) async {
     runtime.callMethod('sendMessage'.toJS, requestPayload, callback);
 
     await completer.future;
-    print("Physical input and click completed. Waiting for response...");
+    print("Physical input and click completed. Sending input_ack...");
+    ws?.send(jsonEncode({"action": "input_ack", "req_id": _currentReqId}).toJS);
     await Future.delayed(Duration(seconds: 1));
     print("Monitoring generation status...");
     String lastText = "";
@@ -200,7 +220,7 @@ Future<String?> reqAI(String prompt) async {
           }
         }
         if (!closed) {
-          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭"}).toJS);
+          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭", "req_id": _currentReqId}).toJS);
           throw Exception("Popup blocked");
         }
       }
@@ -243,10 +263,7 @@ Future<String?> reqAI(String prompt) async {
       }
     }
 
-    if (lastResponse == null) {
-      lastResponse =
-          responseList.item(responseList.length - 1) as web.HTMLElement;
-    }
+    lastResponse ??= responseList.item(responseList.length - 1) as web.HTMLElement;
 
     // 6. 精准提取正文
     final textContainer =
@@ -272,9 +289,8 @@ Future<String?> reqAI(String prompt) async {
     }
 
     _clearInputBox('div[data-placeholder*="Gemini"]');
-    return "Error: Failed to extract text. Raw content: " +
-        lastResponse.innerText;
-  } catch (e, stackTrace) {
+    return "Error: Failed to extract text. Raw content: ${lastResponse.innerText}";
+  } catch (e) {
     _clearInputBox('div[data-placeholder*="Gemini"]');
     print("Error inside reqAI: $e");
     return "Error caught in script: $e";
@@ -286,17 +302,35 @@ Future<void> reqAIStream(String prompt) async {
     final inputElement = web.document.querySelector('div[data-placeholder*="Gemini"]');
     if (inputElement == null) {
       _clearInputBox('div[data-placeholder*="Gemini"]');
-      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Input element not found!"}).toJS);
+      ws?.send(jsonEncode({"action": "done", "url": web.window.location.href, "response": "Error: Input element not found!", "req_id": _currentReqId}).toJS);
       return;
     }
     final inputArea = inputElement as web.HTMLElement;
     await _humanDelay(300, 800);
     inputArea.focus();
 
+    // Instant clipboard write & execCommand paste in Content Script (0ms)
+    try {
+      await web.window.navigator.clipboard.writeText(prompt).toDart;
+    } catch (_) {}
+
+    bool pasted = web.document.execCommand('insertText', false, prompt);
+    if (!pasted) {
+      try {
+        web.document.execCommand('paste');
+      } catch (_) {}
+    }
+
+    final eventInit = web.EventInit()..bubbles = true..cancelable = true;
+    inputArea.dispatchEvent(web.Event('input', eventInit));
+    inputArea.dispatchEvent(web.Event('change', eventInit));
+
+    await Future.delayed(const Duration(milliseconds: 150));
+
     final completer = Completer<bool>();
     final requestPayload = JSObject()
       ..setProperty('action'.toJS, 'simulateInputAndClick'.toJS)
-      ..setProperty('text'.toJS, prompt.toJS)
+      ..setProperty('text'.toJS, (pasted ? '' : prompt).toJS)
       ..setProperty('buttonCoords'.toJS, JSObject()
         ..setProperty('x'.toJS, 0.toJS)
         ..setProperty('y'.toJS, 0.toJS));
@@ -308,6 +342,8 @@ Future<void> reqAIStream(String prompt) async {
     }).toJS);
 
     await completer.future;
+    print("Physical input and click completed. Sending input_ack...");
+    ws?.send(jsonEncode({"action": "input_ack", "req_id": _currentReqId}).toJS);
     await Future.delayed(Duration(seconds: 1));
 
     String lastSentText = "";
@@ -330,7 +366,7 @@ Future<void> reqAIStream(String prompt) async {
           }
         }
         if (!closed) {
-          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭"}).toJS);
+          ws?.send(jsonEncode({"action": "error", "message": "网页出现弹窗拦截且无法自动关闭", "req_id": _currentReqId}).toJS);
           throw Exception("Popup blocked");
         }
       }
@@ -350,7 +386,7 @@ Future<void> reqAIStream(String prompt) async {
             delta = currentText;
           }
           if (delta.isNotEmpty) {
-            ws?.send(jsonEncode({"action": "chunk", "delta": delta}).toJS);
+            ws?.send(jsonEncode({"action": "chunk", "delta": delta, "req_id": _currentReqId}).toJS);
           }
           lastSentText = currentText;
           stableCount = 0;
@@ -366,6 +402,7 @@ Future<void> reqAIStream(String prompt) async {
       "action": "done",
       "url": web.window.location.href,
       "response": lastSentText,
+      "req_id": _currentReqId,
     }).toJS);
 
   } catch (e) {
@@ -374,6 +411,9 @@ Future<void> reqAIStream(String prompt) async {
       "action": "done",
       "url": web.window.location.href,
       "response": "Error: $e",
+      "req_id": _currentReqId,
     }).toJS);
   }
 }
+
+
